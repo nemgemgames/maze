@@ -1,0 +1,417 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Nem Gem Maze</title>
+  <style>
+    * { box-sizing: border-box; font-family: Arial, sans-serif; }
+    body {
+      margin: 0;
+      background: #141824;
+      color: #f4f7ff;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      min-height: 100vh;
+    }
+    .banner {
+      width: 100%;
+      background: linear-gradient(90deg, #5b21b6, #0ea5e9, #10b981);
+      color: #ffffff;
+      text-align: center;
+      padding: 10px 16px;
+      font-weight: bold;
+      letter-spacing: 1px;
+      font-size: 1.05rem;
+    }
+    .hud {
+      margin-top: 12px;
+      display: flex;
+      gap: 14px;
+      align-items: center;
+      flex-wrap: wrap;
+      justify-content: center;
+    }
+    .badge {
+      background: #232a3d;
+      padding: 6px 12px;
+      border-radius: 8px;
+      border: 1px solid #384361;
+      font-size: 0.95rem;
+    }
+    button {
+      background: #0ea5e9;
+      color: #0b101b;
+      border: none;
+      border-radius: 8px;
+      padding: 7px 14px;
+      font-weight: bold;
+      cursor: pointer;
+    }
+    button:hover { background: #38bdf8; }
+    canvas {
+      margin-top: 12px;
+      background: #ffffff;
+      border: 3px solid #475569;
+      border-radius: 8px;
+    }
+    .info {
+      margin-top: 10px;
+      color: #cbd5e1;
+      font-size: 0.9rem;
+      text-align: center;
+      padding: 0 12px;
+    }
+  </style>
+</head>
+<body>
+  <div class="banner">POWERED BY NEM GEM</div>
+
+  <div class="hud">
+    <div class="badge" id="levelText">Level: 1 / 30</div>
+    <div class="badge" id="statusText">Reach the green exit!</div>
+    <button onclick="loadLevel(currentLevel)">New Maze / Restart</button>
+  </div>
+
+  <canvas id="gameCanvas" width="550" height="418"></canvas>
+  <div class="info">Move with <b>Arrow Keys</b> or <b>WASD</b> • 30 levels of <b>two-way paths</b>, <b>dead ends</b>, <b>keys</b>, <b>switches</b> &amp; <b>hazards</b></div>
+
+  <script>
+    const TILE = 22;
+    const COLS = 25;
+    const ROWS = 19;
+    const TOTAL_LEVELS = 30;
+
+    const canvas = document.getElementById("gameCanvas");
+    const ctx = canvas.getContext("2d");
+    const levelText = document.getElementById("levelText");
+    const statusText = document.getElementById("statusText");
+
+    let currentLevel = 0;
+    let grid = [];
+    let player = { x: 1, y: 1 };
+    let exitPos = { x: COLS - 2, y: ROWS - 2 };
+    let keyPos = null;
+    let switchPos = null;
+    let gatePos = null;
+    let hasKey = false;
+    let switchPressed = false;
+    let hazards = [];
+    let gameWon = false;
+    let tick = 0;
+
+    function addDeadEndSpurs(map, spurCount) {
+      const dirs = [
+        [0, -1],
+        [0, 1],
+        [-1, 0],
+        [1, 0]
+      ];
+
+      for (let i = 0; i < spurCount; i++) {
+        const openCells = [];
+        for (let y = 1; y < ROWS - 1; y++) {
+          for (let x = 1; x < COLS - 1; x++) {
+            if (map[y][x] === ".") openCells.push({ x, y });
+          }
+        }
+        if (openCells.length === 0) break;
+
+        let { x, y } = openCells[Math.floor(Math.random() * openCells.length)];
+        const length = 2 + Math.floor(Math.random() * 4);
+
+        for (let step = 0; step < length; step++) {
+          const shuffled = [...dirs].sort(() => Math.random() - 0.5);
+          let carved = false;
+
+          for (const [dx, dy] of shuffled) {
+            const nx = x + dx;
+            const ny = y + dy;
+            if (nx > 0 && nx < COLS - 1 && ny > 0 && ny < ROWS - 1 && map[ny][nx] === "#") {
+              let openNeighbors = 0;
+              for (const [ox, oy] of dirs) {
+                if (map[ny + oy]?.[nx + ox] === ".") openNeighbors++;
+              }
+              if (openNeighbors === 1) {
+                map[ny][nx] = ".";
+                x = nx;
+                y = ny;
+                carved = true;
+                break;
+              }
+            }
+          }
+          if (!carved) break;
+        }
+      }
+    }
+
+    function makeHardMaze() {
+      const map = Array.from({ length: ROWS }, () => Array(COLS).fill("#"));
+
+      function carve(x, y) {
+        map[y][x] = ".";
+        const dirs = [
+          [0, -2],
+          [0, 2],
+          [-2, 0],
+          [2, 0]
+        ].sort(() => Math.random() - 0.5);
+
+        for (const [dx, dy] of dirs) {
+          const nx = x + dx;
+          const ny = y + dy;
+          if (nx > 0 && nx < COLS - 1 && ny > 0 && ny < ROWS - 1 && map[ny][nx] === "#") {
+            map[y + dy / 2][x + dx / 2] = ".";
+            carve(nx, ny);
+          }
+        }
+      }
+
+      carve(1, 1);
+
+      // Two-way path splits along lines
+      const splitCount = 8 + Math.floor(currentLevel * 0.5);
+      for (let i = 0; i < splitCount; i++) {
+        const rx = 1 + 2 * Math.floor(Math.random() * ((COLS - 1) / 2));
+        const ry = 1 + 2 * Math.floor(Math.random() * ((ROWS - 1) / 2));
+
+        const pair = Math.random() < 0.5
+          ? [[rx - 1, ry], [rx + 1, ry]]
+          : [[rx, ry - 1], [rx, ry + 1]];
+
+        for (const [wx, wy] of pair) {
+          if (wx > 0 && wx < COLS - 1 && wy > 0 && wy < ROWS - 1) {
+            map[wy][wx] = ".";
+          }
+        }
+      }
+
+      // Extra dead ends that grow with each level
+      const deadEndsToAdd = 8 + currentLevel * 2;
+      addDeadEndSpurs(map, deadEndsToAdd);
+
+      return map;
+    }
+
+    function findOpenSpot(avoidList) {
+      for (let tries = 0; tries < 300; tries++) {
+        const x = 1 + Math.floor(Math.random() * (COLS - 2));
+        const y = 1 + Math.floor(Math.random() * (ROWS - 2));
+        if (grid[y][x] === "." && !avoidList.some(p => p && p.x === x && p.y === y)) {
+          return { x, y };
+        }
+      }
+      return { x: 3, y: 1 };
+    }
+
+    function loadLevel(index) {
+      currentLevel = index;
+      grid = makeHardMaze();
+      player = { x: 1, y: 1 };
+      exitPos = { x: COLS - 2, y: ROWS - 2 };
+      grid[exitPos.y][exitPos.x] = ".";
+
+      keyPos = null;
+      switchPos = null;
+      gatePos = { x: exitPos.x - 1, y: exitPos.y };
+      grid[gatePos.y][gatePos.x] = ".";
+      hasKey = false;
+      switchPressed = false;
+      hazards = [];
+      gameWon = false;
+      tick = 0;
+
+      const needsKey = index >= 3;
+      const needsSwitch = index >= 7;
+      const hazardCount = index >= 10 ? Math.min(8, 1 + Math.floor((index - 10) / 3)) : 0;
+
+      const used = [player, exitPos, gatePos];
+
+      if (needsKey) {
+        keyPos = findOpenSpot(used);
+        used.push(keyPos);
+      }
+
+      if (needsSwitch) {
+        switchPos = findOpenSpot(used);
+        used.push(switchPos);
+      }
+
+      for (let i = 0; i < hazardCount; i++) {
+        const spot = findOpenSpot(used);
+        used.push(spot);
+        const horiz = i % 2 === 0;
+        hazards.push({
+          x: spot.x,
+          y: spot.y,
+          dx: horiz ? 1 : 0,
+          dy: horiz ? 0 : 1
+        });
+      }
+
+      updateHUD();
+      draw();
+    }
+
+    function updateHUD() {
+      levelText.textContent = `Level: ${currentLevel + 1} / ${TOTAL_LEVELS}`;
+      if (gameWon) {
+        statusText.textContent = "You beat all 30 levels! Nem Gem champion!";
+        return;
+      }
+      if (keyPos && !hasKey && switchPos && !switchPressed) {
+        statusText.textContent = "Grab the yellow Key and purple Switch!";
+      } else if (keyPos && !hasKey) {
+        statusText.textContent = "Find the yellow Key to unlock the exit!";
+      } else if (switchPos && !switchPressed) {
+        statusText.textContent = "Step on the purple Switch to open the gate!";
+      } else {
+        statusText.textContent = "Head to the green Exit!";
+      }
+    }
+
+    function canPass(x, y, isHazard = false) {
+      if (x < 0 || x >= COLS || y < 0 || y >= ROWS) return false;
+      if (grid[y][x] === "#") return false;
+      if (switchPos && !switchPressed && gatePos && x === gatePos.x && y === gatePos.y) {
+        return false;
+      }
+      if (isHazard && x === exitPos.x && y === exitPos.y) return false;
+      return true;
+    }
+
+    function movePlayer(dx, dy) {
+      if (gameWon) return;
+      const nx = player.x + dx;
+      const ny = player.y + dy;
+      if (!canPass(nx, ny, false)) return;
+
+      player.x = nx;
+      player.y = ny;
+
+      if (keyPos && !hasKey && player.x === keyPos.x && player.y === keyPos.y) {
+        hasKey = true;
+      }
+
+      if (switchPos && !switchPressed && player.x === switchPos.x && player.y === switchPos.y) {
+        switchPressed = true;
+      }
+
+      const keyOk = !keyPos || hasKey;
+      const switchOk = !switchPos || switchPressed;
+
+      if (player.x === exitPos.x && player.y === exitPos.y && keyOk && switchOk) {
+        if (currentLevel + 1 < TOTAL_LEVELS) {
+          loadLevel(currentLevel + 1);
+        } else {
+          gameWon = true;
+          updateHUD();
+        }
+      }
+
+      checkHit();
+      updateHUD();
+      draw();
+    }
+
+    function stepHazards() {
+      if (gameWon || hazards.length === 0) return;
+      tick++;
+      const speedMod = currentLevel >= 20 ? 2 : 3;
+      if (tick % speedMod !== 0) return;
+
+      for (const h of hazards) {
+        let nx = h.x + h.dx;
+        let ny = h.y + h.dy;
+        if (!canPass(nx, ny, true)) {
+          h.dx *= -1;
+          h.dy *= -1;
+          nx = h.x + h.dx;
+          ny = h.y + h.dy;
+        }
+        if (canPass(nx, ny, true)) {
+          h.x = nx;
+          h.y = ny;
+        }
+      }
+
+      checkHit();
+      draw();
+    }
+
+    function checkHit() {
+      for (const h of hazards) {
+        if (h.x === player.x && h.y === player.y) {
+          player = { x: 1, y: 1 };
+          statusText.textContent = "Hit a hazard! Back to start.";
+          return;
+        }
+      }
+    }
+
+    function draw() {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+      for (let r = 0; r < ROWS; r++) {
+        for (let c = 0; c < COLS; c++) {
+          const x = c * TILE;
+          const y = r * TILE;
+          if (grid[r][c] === "#") {
+            ctx.fillStyle = "#1e293b";
+            ctx.fillRect(x, y, TILE, TILE);
+          } else {
+            ctx.fillStyle = "#f8fafc";
+            ctx.fillRect(x, y, TILE, TILE);
+          }
+        }
+      }
+
+      if (switchPos && !switchPressed && gatePos) {
+        ctx.fillStyle = "#f97316";
+        ctx.fillRect(gatePos.x * TILE + 3, gatePos.y * TILE + 3, TILE - 6, TILE - 6);
+      }
+
+      if (switchPos && !switchPressed) {
+        ctx.fillStyle = "#a855f7";
+        ctx.fillRect(switchPos.x * TILE + 5, switchPos.y * TILE + 5, TILE - 10, TILE - 10);
+      }
+
+      if (keyPos && !hasKey) {
+        ctx.fillStyle = "#eab308";
+        ctx.beginPath();
+        ctx.arc(keyPos.x * TILE + TILE / 2, keyPos.y * TILE + TILE / 2, 5.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      const exitUnlocked = (!keyPos || hasKey) && (!switchPos || switchPressed);
+      ctx.fillStyle = exitUnlocked ? "#10b981" : "#94a3b8";
+      ctx.fillRect(exitPos.x * TILE + 3, exitPos.y * TILE + 3, TILE - 6, TILE - 6);
+
+      for (const h of hazards) {
+        ctx.fillStyle = "#ef4444";
+        ctx.beginPath();
+        ctx.arc(h.x * TILE + TILE / 2, h.y * TILE + TILE / 2, 6.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      ctx.fillStyle = "#0284c7";
+      ctx.beginPath();
+      ctx.arc(player.x * TILE + TILE / 2, player.y * TILE + TILE / 2, 7.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    window.addEventListener("keydown", (e) => {
+      const k = e.key.toLowerCase();
+      if (k === "arrowup" || k === "w") { e.preventDefault(); movePlayer(0, -1); }
+      else if (k === "arrowdown" || k === "s") { e.preventDefault(); movePlayer(0, 1); }
+      else if (k === "arrowleft" || k === "a") { e.preventDefault(); movePlayer(-1, 0); }
+      else if (k === "arrowright" || k === "d") { e.preventDefault(); movePlayer(1, 0); }
+    });
+
+    setInterval(stepHazards, 180);
+    loadLevel(0);
+  </script>
+</body>
+</html>
